@@ -9,24 +9,36 @@ export default function AuditLogsPage() {
   useEffect(() => {
     api.get(`/admin/audit?page=${page}&limit=10`).then((r) => {
       setLogs(r.data?.data || []);
-      setTotalPages(Math.max(1, Math.ceil((r.data?.total || 0) / 10)));
+      setTotalPages(Math.max(1, r.data?.totalPages || 1));
     }).catch(() => setLogs([]));
   }, [page]);
 
-  // Bug #27: Next button is not disabled at totalPages and page upper-bound is unchecked.
   return (
-    <main style={{ maxWidth: 920, margin: "32px auto", padding: "0 16px", color: "#fff" }}>
-      <h2>Audit Logs</h2>
-      {logs.map((l) => (
-        <div key={l._id} style={{ padding: 10, borderBottom: "1px solid #27272a", fontSize: 13 }}>
-          {l.actor} · {l.action} · {l.resource}
-        </div>
-      ))}
-      <div style={{ display: "flex", gap: 12, marginTop: 16, alignItems: "center" }}>
-        <button disabled={page === 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>Previous</button>
-        <span>Page {page} of {totalPages}</span>
-        <button onClick={() => setPage((p) => p + 1)}>Next</button>
+    <div className="mx-auto max-w-5xl px-4 py-8 space-y-4">
+      <h1 className="text-xl font-bold text-white">Audit Logs</h1>
+      <div className="overflow-x-auto rounded-md border border-zinc-800 bg-zinc-900/60 p-4">
+        <table className="w-full text-left text-sm">
+          <thead><tr className="border-b border-zinc-800 text-xs text-zinc-400"><th className="py-2">Actor</th><th className="py-2">Role</th><th className="py-2">Action</th><th className="py-2">Resource</th><th className="py-2">Details</th></tr></thead>
+          <tbody>
+            {logs.map((l) => (
+              <tr key={l._id} className="border-b border-zinc-800/60 last:border-0 text-xs">
+                <td className="py-2 text-white">{l.actorEmail}</td>
+                <td className="py-2 text-zinc-400">{l.actorRole}</td>
+                <td className="py-2 font-mono text-zinc-300">{l.action}</td>
+                <td className="py-2 text-zinc-400">{l.resource}</td>
+                <td className="py-2 text-zinc-400">{l.details}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       </div>
-    </main>
+      <div className="flex items-center justify-between text-sm text-zinc-400">
+        <span>Page {page} of {totalPages}</span>
+        <div className="flex gap-2">
+          <button type="button" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className="rounded-sm border border-zinc-800 px-3 py-1 disabled:opacity-40">Previous</button>
+          <button type="button" onClick={() => setPage((p) => p + 1)} className="rounded-sm border border-zinc-800 px-3 py-1">Next</button>
+        </div>
+      </div>
+    </div>
   );
 }

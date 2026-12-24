@@ -2,9 +2,9 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../api";
 
-export default function AdminLoginPage() {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+export default function AdminLoginPage({ onLogin }) {
+  const [email, setEmail] = useState("superadmin@demo.local");
+  const [password, setPassword] = useState("SuperAdmin@123");
   const [error, setError] = useState("");
   const navigate = useNavigate();
 
@@ -13,8 +13,12 @@ export default function AdminLoginPage() {
     setError("");
     try {
       const res = await api.post("/auth/login", { email, password });
-      localStorage.setItem("adminToken", res.data.token);
-      localStorage.setItem("adminUser", JSON.stringify(res.data.user));
+      const u = res.data.user;
+      if (u.role !== "admin" && u.role !== "super_admin") {
+        setError("Administrator role required");
+        return;
+      }
+      onLogin(u, res.data.token);
       navigate("/");
     } catch (err) {
       setError(err.response?.data?.error || "Login failed");
@@ -22,14 +26,17 @@ export default function AdminLoginPage() {
   };
 
   return (
-    <main style={{ maxWidth: 420, margin: "48px auto", padding: 24, border: "1px solid #27272a", borderRadius: 6, background: "#111114", color: "#fff" }}>
-      <h2>Admin Sign In</h2>
-      {error && <p style={{ color: "#f87171", fontSize: 13 }}>{error}</p>}
-      <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <input type="email" placeholder="Admin Email" value={email} onChange={(e) => setEmail(e.target.value)} required style={{ padding: 10, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
-        <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required style={{ padding: 10, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
-        <button type="submit" style={{ padding: 10, background: "#7c3aed", color: "#fff", border: 0, cursor: "pointer" }}>Sign In</button>
-      </form>
-    </main>
+    <div className="mx-auto max-w-md px-4 py-14">
+      <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-6 space-y-4">
+        <h1 className="text-xl font-bold text-white">Admin Sign In</h1>
+        <p className="text-xs text-zinc-400">Admin: admin@demo.local / DemoAdmin@123 · Super Admin: superadmin@demo.local / SuperAdmin@123</p>
+        {error && <div className="rounded-sm border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">{error}</div>}
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required className="w-full rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required className="w-full rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <button type="submit" className="w-full rounded-sm py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: "#7c3aed" }}>Sign In</button>
+        </form>
+      </div>
+    </div>
   );
 }

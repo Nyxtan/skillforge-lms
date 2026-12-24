@@ -3,3 +3,9 @@ dist/
 .env
 .env.local
 .DS_Store
+backend/uploads/*
+!backend/uploads/.gitkeep
+report/
+*.pdf
+
+package-lock.json

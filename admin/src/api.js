@@ -1,7 +1,9 @@
 import axios from "axios";
 
+export const API_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:5105/api";
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_BACKEND_URL || "http://localhost:5050/api",
+  baseURL: API_URL,
   timeout: 15000,
 });
 
@@ -13,6 +15,7 @@ api.interceptors.request.use((config) => {
 
 export const uploadImage = async (file) => {
   const formData = new FormData();
+  // Bug C01: Wrong multipart field name ('thumbnail') + short 3000ms timeout.
   formData.append("thumbnail", file);
   const res = await api.post("/upload", formData, { timeout: 3000 });
   return res.data.url;
