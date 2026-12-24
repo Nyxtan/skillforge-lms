@@ -8,7 +8,6 @@ export default function AdminPage() {
   const [file, setFile] = useState(null);
   const [message, setMessage] = useState("");
 
-  // Bug: Non-admin users see Admin controls and hit 403 on submit.
   const handleCreate = async (e) => {
     e.preventDefault();
     setMessage("");

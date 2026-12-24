@@ -2,7 +2,7 @@
 
 Online course catalog, enrollments, lesson progress tracking, and instructor studio.
 
-Total challenges: **21** across **6 segregated categories** (Frontend, Backend, Database / MongoDB, Authentication, Redis, Cloudinary).
+Total challenges: **27** across **7 segregated categories** (Frontend, Backend, Database / MongoDB, Authentication, Redis, Cloudinary, Admin Panel).
 
 
 ## Frontend
@@ -29,7 +29,7 @@ Total challenges: **21** across **6 segregated categories** (Frontend, Backend, 
 |---|---|---|---|
 | 09 | Level filter scans all courses and filters in Go | Moderate | Call `GET /api/courses?level=Beginner`. MongoDB `Find` queries `{}` instead of passing `level` in BSON. |
 | 10 | Draft courses leak into public catalog count | Low | Create a `draft` course; `CountDocuments` omits `status: "published"`. |
-| 11 | `enrolledAt` saved as raw string instead of `time.Time` | Moderate | Create an enrollment; `enrolledAt` stores a string instead of a BSON Date. |
+| 11 | `scheduledAt` saved as raw string instead of `time.Time` | Moderate | Create an enrollment; `scheduledAt` stores a string instead of a BSON Date. |
 
 ## Authentication
 
@@ -55,3 +55,14 @@ Total challenges: **21** across **6 segregated categories** (Frontend, Backend, 
 | 19 | Wrong multipart field name (`thumbnail`) breaks uploads | Low | `uploadImage` sends `thumbnail` while `UploadImage` reads `image`, returning `400`. |
 | 20 | Failed thumbnail upload wipes course creation form | Moderate | Trigger upload `500` during course creation; `catch` clears entered title/syllabus. |
 | 21 | Slow Cloudinary upload times out at `3000ms` | High | Upload a poster on a throttled network; times out at `3000ms` instead of `30000ms`. |
+
+## Admin Panel
+
+| # | Issue | Severity | Reproduction & Expected Fix |
+|---|---|---|---|
+| 22 | Admin cohort start-date edit stores strings instead of Dates | Moderate | In `admin/` Courses, update `endDate` via `PUT /api/courses/:id`. Backend persists raw strings instead of `time.Time`. |
+| 23 | Admin student search is case-sensitive and ignores Student ID | Low | On `admin/` Students page, search `stu` or `neha` in lowercase. Matching rows like `STU001` or `Neha` disappear. |
+| 24 | Student password reset modal reuses previous temp password | Low | Reset Student A's password in `admin/`, close modal, and open Reset Password for Student B. Student A's password remains visible. |
+| 25 | Admin enrollment manager allows approving a cancelled student | Moderate | In `admin/` Enrollments, click **Approve** on a `cancelled` enrollment. Both UI and backend permit the transition. |
+| 26 | Non-super-admin instructor sees Super Admin controls | Moderate | Log into `admin/` as a regular `admin` and open **Students & Admins**. **Add Admin** and **Delete** buttons render and fail with `403`. |
+| 27 | LMS audit logs pagination repeats or drops entries | Moderate | Navigate Page 1 → Page 2 in `admin/` **Audit Logs** or click **Next** past `totalPages`. `GetAuditLogs` skips `(page - 1) * (limit - 1)` and **Next** stays enabled. |

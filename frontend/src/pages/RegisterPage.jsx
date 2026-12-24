@@ -14,7 +14,6 @@ export default function RegisterPage() {
     e.preventDefault();
     setError("");
     try {
-      // Bug: Optional photo upload blocks registration and wipes form state on failure.
       if (avatarFile) await uploadImage(avatarFile);
       await api.post("/auth/register", { name, email, password });
       navigate("/login");
@@ -35,7 +34,6 @@ export default function RegisterPage() {
         <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required style={{ padding: 10, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
         <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required style={{ padding: 10, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
         <input type="file" accept="image/*" onChange={(e) => setAvatarFile(e.target.files?.[0] || null)} />
-        {/* Bug: Submit button is not disabled while in-flight. */}
         <button type="submit" style={{ padding: 10, background: "#7c3aed", color: "#fff", border: 0, cursor: "pointer" }}>
           Register
         </button>

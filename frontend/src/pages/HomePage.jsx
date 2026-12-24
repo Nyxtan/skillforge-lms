@@ -8,7 +8,6 @@ export default function HomePage() {
   const [filter, setFilter] = useState("All");
   const [loading, setLoading] = useState(true);
 
-  // Bug: No AbortController / request sequence guard (stale response overwrites latest filter).
   useEffect(() => {
     setLoading(true);
     api.get("/courses", { params: filter === "All" ? {} : { level: filter } })
@@ -43,7 +42,6 @@ export default function HomePage() {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 16 }}>
           {items.map((item) => (
             <div key={item._id} style={{ border: "1px solid #27272a", borderRadius: 6, padding: 16, background: "#111114" }}>
-              {/* Bug: No fallback image when imageUrl is empty or broken. */}
               <img src={item.imageUrl} alt={item.title} style={{ width: "100%", height: 140, objectFit: "cover", borderRadius: 4, marginBottom: 10 }} />
               <h3 style={{ margin: "0 0 6px" }}>{item.title}</h3>
               <p style={{ fontSize: 13, color: "#a1a1aa" }}>{item.description}</p>

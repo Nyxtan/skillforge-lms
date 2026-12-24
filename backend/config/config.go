@@ -47,7 +47,7 @@ func Load() *Config {
 		RedisPort:        redisPort,
 		RedisPassword:    os.Getenv("REDIS_PASSWORD"),
 		RedisDisabled:    getEnv("REDIS_DISABLED", "false") == "true",
-		CORSOrigins:      strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000,http://localhost:5173"), ","),
+		CORSOrigins:      strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000,http://localhost:3001,http://localhost:5173"), ","),
 		CloudinaryName:   os.Getenv("CLOUDINARY_CLOUD_NAME"),
 		CloudinaryKey:    os.Getenv("CLOUDINARY_API_KEY"),
 		CloudinarySecret: os.Getenv("CLOUDINARY_API_SECRET"),

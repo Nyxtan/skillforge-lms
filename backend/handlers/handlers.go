@@ -2,8 +2,12 @@ package handlers
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/cloudinary/cloudinary-go/v2"
@@ -16,6 +20,7 @@ import (
 	"github.com/vishal567vicky-ctrl/skillforge-lms/services"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo/options"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -23,6 +28,16 @@ func RespondJSON(w http.ResponseWriter, status int, payload interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func logAudit(actor, action, resource string) {
+	_, _ = config.GetCollection("audit_logs").InsertOne(context.Background(), models.AuditLog{
+		ID:        primitive.NewObjectID(),
+		Actor:     actor,
+		Action:    action,
+		Resource:  resource,
+		CreatedAt: time.Now(),
+	})
 }
 
 func Register(w http.ResponseWriter, r *http.Request) {
@@ -35,10 +50,12 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid registration payload"})
 		return
 	}
-	// Bug: Weak password accepted without strength check.
 	hash, _ := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
+	b := make([]byte, 2)
+	_, _ = rand.Read(b)
 	user := models.User{
 		ID:        primitive.NewObjectID(),
+		UserCode:  fmt.Sprintf("STU%s", hex.EncodeToString(b)),
 		Name:      req.Name,
 		Email:     req.Email,
 		Password:  string(hash),
@@ -63,7 +80,6 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var user models.User
-	// Bug: Case-sensitive email lookup.
 	err := config.GetCollection("users").FindOne(r.Context(), bson.M{"email": req.Email}).Decode(&user)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)) != nil {
 		RespondJSON(w, 401, map[string]interface{}{"success": false, "error": "Invalid credentials"})
@@ -85,7 +101,6 @@ func ListCourses(w http.ResponseWriter, r *http.Request) {
 		RespondJSON(w, 200, map[string]interface{}{"success": true, "data": cached})
 		return
 	}
-	// Bug: Scans entire collection including deleted rows and filters in Go.
 	cursor, err := config.GetCollection("courses").Find(r.Context(), bson.M{})
 	if err != nil {
 		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Database error"})
@@ -119,8 +134,24 @@ func CreateCourse(w http.ResponseWriter, r *http.Request) {
 		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to create"})
 		return
 	}
-	// Bug: Does not invalidate Redis cache after creation.
+	logAudit("admin", "create", "course")
 	RespondJSON(w, 201, map[string]interface{}{"success": true, "data": item})
+}
+
+// Bug #22: Admin date edit persists raw string instead of parsing into time.Time.
+func UpdateCourse(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid ID"})
+		return
+	}
+	var update map[string]interface{}
+	_ = json.NewDecoder(r.Body).Decode(&update)
+	delete(update, "_id")
+	update["updatedAt"] = time.Now()
+	_, _ = config.GetCollection("courses").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": update})
+	logAudit("admin", "update", "course")
+	RespondJSON(w, 200, map[string]interface{}{"success": true})
 }
 
 func DeleteCourse(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +161,7 @@ func DeleteCourse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = config.GetCollection("courses").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"isDeleted": true}})
+	logAudit("admin", "delete", "course")
 	RespondJSON(w, 200, map[string]interface{}{"success": true})
 }
 
@@ -139,7 +171,6 @@ func CreateEnrollment(w http.ResponseWriter, r *http.Request) {
 		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid request"})
 		return
 	}
-	// Bug: Trusts client totalPrice/quantity without server-side validation or ownership checks.
 	userIDHex, _ := r.Context().Value(middleware.UserIDKey).(string)
 	uid, _ := primitive.ObjectIDFromHex(userIDHex)
 	rec.ID = primitive.NewObjectID()
@@ -155,6 +186,21 @@ func CreateEnrollment(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, 201, map[string]interface{}{"success": true, "data": rec})
 }
 
+func ListEnrollments(w http.ResponseWriter, r *http.Request) {
+	cursor, err := config.GetCollection("enrollments").Find(r.Context(), bson.M{})
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to load records"})
+		return
+	}
+	defer cursor.Close(r.Context())
+	var rows []models.Enrollment
+	_ = cursor.All(r.Context(), &rows)
+	if rows == nil {
+		rows = []models.Enrollment{}
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": rows})
+}
+
 func UpdateEnrollmentStatus(w http.ResponseWriter, r *http.Request) {
 	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
 	if err != nil {
@@ -165,9 +211,101 @@ func UpdateEnrollmentStatus(w http.ResponseWriter, r *http.Request) {
 		Status string `json:"status"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	// Bug: No state transition guard (cancelled/completed can be overwritten).
+	// Bug #25: No state transition guard (cancelled/rejected/completed can be overwritten).
 	_, _ = config.GetCollection("enrollments").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"status": body.Status}})
+	logAudit("admin", "status_update", "enrollment")
 	RespondJSON(w, 200, map[string]interface{}{"success": true})
+}
+
+func ListAdminUsers(w http.ResponseWriter, r *http.Request) {
+	cursor, err := config.GetCollection("users").Find(r.Context(), bson.M{})
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to load users"})
+		return
+	}
+	defer cursor.Close(r.Context())
+	var users []models.User
+	_ = cursor.All(r.Context(), &users)
+	if users == nil {
+		users = []models.User{}
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": users})
+}
+
+func ResetUserPassword(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid user ID"})
+		return
+	}
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	rawPassword := hex.EncodeToString(b)
+	hash, _ := bcrypt.GenerateFromPassword([]byte(rawPassword), 10)
+	_, _ = config.GetCollection("users").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"password": string(hash)}})
+	logAudit("admin", "reset_password", "user")
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "newPassword": rawPassword})
+}
+
+func CreateAdminUser(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name     string `json:"name"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+		Role     string `json:"role"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	hash, _ := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
+	user := models.User{
+		ID:        primitive.NewObjectID(),
+		UserCode:  "ADM001",
+		Name:      req.Name,
+		Email:     req.Email,
+		Password:  string(hash),
+		Role:      req.Role,
+		CreatedAt: time.Now(),
+	}
+	_, _ = config.GetCollection("users").InsertOne(r.Context(), user)
+	logAudit("super_admin", "create_admin", "user")
+	RespondJSON(w, 201, map[string]interface{}{"success": true, "data": user})
+}
+
+func DeleteAdminUser(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid ID"})
+		return
+	}
+	_, _ = config.GetCollection("users").DeleteOne(r.Context(), bson.M{"_id": id})
+	logAudit("super_admin", "delete_admin", "user")
+	RespondJSON(w, 200, map[string]interface{}{"success": true})
+}
+
+// Bug #27: Audit log pagination skips (page-1)*(limit-1), repeating boundary rows across pages.
+func GetAuditLogs(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit < 2 {
+		limit = 10
+	}
+	coll := config.GetCollection("audit_logs")
+	total, _ := coll.CountDocuments(r.Context(), bson.M{})
+	skip := int64((page - 1) * (limit - 1))
+	cursor, err := coll.Find(r.Context(), bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}).SetSkip(skip).SetLimit(int64(limit)))
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to fetch audit logs"})
+		return
+	}
+	defer cursor.Close(r.Context())
+	var logs []models.AuditLog
+	_ = cursor.All(r.Context(), &logs)
+	if logs == nil {
+		logs = []models.AuditLog{}
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": logs, "total": total, "page": page, "limit": limit})
 }
 
 func UploadImage(w http.ResponseWriter, r *http.Request) {

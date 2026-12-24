@@ -45,8 +45,19 @@ func AuthRequired(next http.Handler) http.Handler {
 func AdminOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		role, _ := r.Context().Value(UserRoleKey).(string)
-		if role != "admin" {
+		if role != "admin" && role != "super_admin" {
 			http.Error(w, `{"success":false,"error":"Admin access required"}`, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func SuperAdminOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		role, _ := r.Context().Value(UserRoleKey).(string)
+		if role != "super_admin" {
+			http.Error(w, `{"success":false,"error":"Super admin access required"}`, http.StatusForbidden)
 			return
 		}
 		next.ServeHTTP(w, r)
