@@ -1,39 +1,117 @@
 import { useEffect, useState } from "react";
-import api from "../api";
+import api, { uploadImage } from "../api";
 
 export default function CatalogPage() {
+  const [stats, setStats] = useState({ items: 0, records: 0, users: 0 });
   const [items, setItems] = useState([]);
-  const [endDate, setEndDate] = useState("2027-03-31");
+  const [title, setTitle] = useState("");
+  const [category, setCategory] = useState("Beginner");
+  const [price, setPrice] = useState("49");
+  const [capacity, setCapacity] = useState("20");
+  const [expiresAt, setExpiresAt] = useState("2027-06-01");
+  const [file, setFile] = useState(null);
   const [msg, setMsg] = useState("");
 
-  const load = () => api.get("/courses").then((r) => setItems(r.data?.data || [])).catch(() => setItems([]));
-  useEffect(() => { load(); }, []);
+  const load = async () => {
+    const [sRes, iRes] = await Promise.all([
+      api.get("/admin/stats"),
+      api.get("/courses?limit=50&includeExpired=true"),
+    ]);
+    setStats(sRes.data?.data || { items: 0, records: 0, users: 0 });
+    setItems(iRes.data?.data?.items || []);
+  };
 
-  // Bug #22: Sends raw date string; backend stores string instead of time.Time.
-  const handleUpdateDate = async (id) => {
+  useEffect(() => { load().catch(() => {}); }, []);
+
+  const handleCreate = async (e) => {
+    e.preventDefault();
+    setMsg("");
     try {
-      await api.put(`/courses/${id}`, { endDate });
-      setMsg("Updated date");
+      let imageUrl = "";
+      if (file) imageUrl = await uploadImage(file);
+      await api.post("/courses", {
+        title,
+        subtitle: `${category} Collection`,
+        description: `Managed ${category} offering`,
+        category,
+        price: Number(price),
+        capacity: Number(capacity),
+        imageUrl,
+      });
+      setTitle("");
+      setFile(null);
+      setMsg("Created successfully");
       load();
     } catch (err) {
-      setMsg(err.response?.data?.error || "Update failed");
+      setMsg(err.response?.data?.error || "Create failed");
     }
   };
 
+  const handleUpdateDate = async (id) => {
+    await api.put(`/courses/${id}`, { expiresAt, status: "active" });
+    setMsg("Updated expiry date");
+    load();
+  };
+
+  const handleDelete = async (id) => {
+    await api.delete(`/courses/${id}`);
+    setMsg("Deleted item");
+    load();
+  };
+
   return (
-    <main style={{ maxWidth: 920, margin: "32px auto", padding: "0 16px", color: "#fff" }}>
-      <h2>Manage Courses</h2>
-      {msg && <p style={{ color: "#fbbf24" }}>{msg}</p>}
-      <div style={{ marginBottom: 16 }}>
-        <label style={{ fontSize: 13, marginRight: 8 }}>Schedule / Deadline:</label>
-        <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} style={{ padding: 6, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
+    <div className="mx-auto max-w-6xl px-4 py-8 space-y-8">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-4"><p className="text-xs text-zinc-400">Active Courses</p><p className="text-2xl font-bold text-white">{stats.items}</p></div>
+        <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-4"><p className="text-xs text-zinc-400">Total Enrollments</p><p className="text-2xl font-bold text-white">{stats.records}</p></div>
+        <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-4"><p className="text-xs text-zinc-400">Registered Users</p><p className="text-2xl font-bold text-white">{stats.users}</p></div>
       </div>
-      {items.map((it) => (
-        <div key={it._id} style={{ display: "flex", justifyContent: "space-between", padding: 12, border: "1px solid #27272a", marginBottom: 8, background: "#111114" }}>
-          <span>{it.title} ({it.endDate || "no date"})</span>
-          <button onClick={() => handleUpdateDate(it._id)} style={{ padding: "6px 12px", background: "#7c3aed", color: "#fff", border: 0, cursor: "pointer" }}>Save Date</button>
+
+      {msg && <div className="rounded-sm border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-300">{msg}</div>}
+
+      <form onSubmit={handleCreate} className="rounded-md border border-zinc-800 bg-zinc-900/60 p-5 space-y-4">
+        <h2 className="text-base font-semibold text-white">Add New Course</h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+          <input placeholder="Title" value={title} onChange={(e) => setTitle(e.target.value)} required className="rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <input placeholder="Category" value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <input type="number" placeholder="Price" value={price} onChange={(e) => setPrice(e.target.value)} className="rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <input type="number" placeholder="Seats Left" value={capacity} onChange={(e) => setCapacity(e.target.value)} className="rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
         </div>
-      ))}
-    </main>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <input type="file" accept="image/*" onChange={(e) => setFile(e.target.files?.[0] || null)} className="text-xs text-zinc-400" />
+          <button type="submit" className="rounded-sm px-4 py-2 text-sm font-semibold text-white" style={{ backgroundColor: "#7c3aed" }}>Create Course</button>
+        </div>
+      </form>
+
+      <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-base font-semibold text-white">Manage Courses ({items.length})</h2>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-zinc-400">New Expiry Date:</span>
+            <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} className="rounded-sm border border-zinc-800 bg-zinc-950 px-2 py-1 text-white" />
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead><tr className="border-b border-zinc-800 text-xs text-zinc-400"><th className="py-2">Title</th><th className="py-2">Category</th><th className="py-2">Price</th><th className="py-2">Seats Left</th><th className="py-2">Status</th><th className="py-2 text-right">Actions</th></tr></thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it._id} className="border-b border-zinc-800/60 last:border-0">
+                  <td className="py-2.5 font-medium text-white">{it.title}</td>
+                  <td className="py-2.5 text-zinc-400">{it.category}</td>
+                  <td className="py-2.5">${Number(it.price).toFixed(2)}</td>
+                  <td className="py-2.5">{it.capacity}</td>
+                  <td className="py-2.5"><span className="rounded-sm bg-zinc-800 px-2 py-0.5 text-xs">{it.status}</span></td>
+                  <td className="py-2.5 text-right space-x-2">
+                    <button type="button" onClick={() => handleUpdateDate(it._id)} className="rounded-sm border border-zinc-700 px-2.5 py-1 text-xs hover:bg-zinc-800">Update Date</button>
+                    <button type="button" onClick={() => handleDelete(it._id)} className="rounded-sm border border-red-500/40 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/10">Delete</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   );
 }
