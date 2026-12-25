@@ -1,0 +1,13 @@
+{
+  "name": "skillforge-lms",
+  "private": true,
+  "scripts": {
+    "install-all": "npm install && cd frontend && npm install && cd ../admin && npm install",
+    "start": "concurrently -n API,WEB,ADM -c yellow,cyan,magenta \"cd backend && go run main.go\" \"cd frontend && npm run dev\" \"cd admin && npm run dev\"",
+    "seed": "cd backend && go run ./cmd/seed",
+    "seed:reset": "cd backend && go run ./cmd/seed -reset"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

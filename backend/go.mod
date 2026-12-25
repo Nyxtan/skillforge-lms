@@ -1,4 +1,4 @@
-module github.com/vishal567vicky-ctrl/skillforge-lms
+module github.com/mantrastra-567/skillforge-lms
 
 go 1.24.0
 
