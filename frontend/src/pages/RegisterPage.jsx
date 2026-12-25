@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import api, { uploadImage } from "../api";
 
 export default function RegisterPage() {
@@ -8,36 +8,50 @@ export default function RegisterPage() {
   const [password, setPassword] = useState("");
   const [avatarFile, setAvatarFile] = useState(null);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
+    setSubmitting(true);
     try {
-      if (avatarFile) await uploadImage(avatarFile);
-      await api.post("/auth/register", { name, email, password });
+      // Bug C02: Optional avatar upload failure blocks registration and wipes entered name/email.
+      let avatarUrl = "";
+      if (avatarFile) {
+        avatarUrl = await uploadImage(avatarFile);
+      }
+      await api.post("/auth/register", { name, email, password, avatarUrl });
       navigate("/login");
     } catch (err) {
       setName("");
       setEmail("");
       setAvatarFile(null);
       setError(err.response?.data?.error || "Registration failed");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <main style={{ maxWidth: 420, margin: "48px auto", padding: 24, border: "1px solid #27272a", borderRadius: 6, background: "#111114", color: "#fff" }}>
-      <h2>Create Account</h2>
-      {error && <p style={{ color: "#f87171", fontSize: 13 }}>{error}</p>}
-      <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        <input placeholder="Full Name" value={name} onChange={(e) => setName(e.target.value)} required style={{ padding: 10, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
-        <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required style={{ padding: 10, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
-        <input type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required style={{ padding: 10, background: "#18181b", color: "#fff", border: "1px solid #333" }} />
-        <input type="file" accept="image/*" onChange={(e) => setAvatarFile(e.target.files?.[0] || null)} />
-        <button type="submit" style={{ padding: 10, background: "#7c3aed", color: "#fff", border: 0, cursor: "pointer" }}>
-          Register
-        </button>
-      </form>
-    </main>
+    <div className="mx-auto max-w-md px-4 py-14">
+      <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-6 space-y-5">
+        <h1 className="text-2xl font-bold text-white">Create Account</h1>
+        {error && <div className="rounded-sm border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">{error}</div>}
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <input placeholder="Full Name" value={name} onChange={(e) => setName(e.target.value)} required className="w-full rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required className="w-full rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <input type="password" placeholder="Strong password (8+ chars, A-Z, a-z, 0-9, symbol)" value={password} onChange={(e) => setPassword(e.target.value)} required className="w-full rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
+          <div>
+            <label className="block text-xs text-zinc-400 mb-1">Profile Avatar (Optional)</label>
+            <input type="file" accept="image/*" onChange={(e) => setAvatarFile(e.target.files?.[0] || null)} className="text-xs text-zinc-400" />
+          </div>
+          <button type="submit" disabled={submitting} className="w-full rounded-sm py-2.5 text-sm font-semibold text-white disabled:opacity-50" style={{ backgroundColor: "#7c3aed" }}>
+            {submitting ? "Creating account..." : "Register"}
+          </button>
+        </form>
+        <p className="text-center text-xs text-zinc-400">Already registered? <Link to="/login" className="underline text-white">Sign In</Link></p>
+      </div>
+    </div>
   );
 }

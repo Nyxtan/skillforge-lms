@@ -8,14 +8,16 @@ export default function CatalogPage() {
   const [category, setCategory] = useState("Beginner");
   const [price, setPrice] = useState("49");
   const [capacity, setCapacity] = useState("20");
+  const [description, setDescription] = useState("");
   const [expiresAt, setExpiresAt] = useState("2027-06-01");
   const [file, setFile] = useState(null);
+  const [editing, setEditing] = useState(null);
   const [msg, setMsg] = useState("");
 
   const load = async () => {
     const [sRes, iRes] = await Promise.all([
       api.get("/admin/stats"),
-      api.get("/courses?limit=50&includeExpired=true"),
+      api.get("/courses?limit=60&includeExpired=true"),
     ]);
     setStats(sRes.data?.data || { items: 0, records: 0, users: 0 });
     setItems(iRes.data?.data?.items || []);
@@ -32,19 +34,36 @@ export default function CatalogPage() {
       await api.post("/courses", {
         title,
         subtitle: `${category} Collection`,
-        description: `Managed ${category} offering`,
+        description: description || `Managed ${category} offering`,
         category,
         price: Number(price),
         capacity: Number(capacity),
         imageUrl,
       });
       setTitle("");
+      setDescription("");
       setFile(null);
       setMsg("Created successfully");
       load();
     } catch (err) {
       setMsg(err.response?.data?.error || "Create failed");
     }
+  };
+
+  const handleSaveEdit = async (e) => {
+    e.preventDefault();
+    if (!editing) return;
+    await api.put(`/courses/${editing._id}`, {
+      title: editing.title,
+      category: editing.category,
+      price: Number(editing.price),
+      capacity: Number(editing.capacity),
+      description: editing.description,
+      status: editing.status,
+    });
+    setEditing(null);
+    setMsg("Saved changes");
+    load();
   };
 
   const handleUpdateDate = async (id) => {
@@ -77,11 +96,28 @@ export default function CatalogPage() {
           <input type="number" placeholder="Price" value={price} onChange={(e) => setPrice(e.target.value)} className="rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
           <input type="number" placeholder="Seats Left" value={capacity} onChange={(e) => setCapacity(e.target.value)} className="rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
         </div>
+        <input placeholder="Description (optional)" value={description} onChange={(e) => setDescription(e.target.value)} className="w-full rounded-sm border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-white" />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <input type="file" accept="image/*" onChange={(e) => setFile(e.target.files?.[0] || null)} className="text-xs text-zinc-400" />
           <button type="submit" className="rounded-sm px-4 py-2 text-sm font-semibold text-white" style={{ backgroundColor: "#7c3aed" }}>Create Course</button>
         </div>
       </form>
+
+      {editing && (
+        <form onSubmit={handleSaveEdit} className="rounded-md border border-zinc-700 bg-zinc-900 p-5 space-y-3">
+          <h3 className="text-sm font-semibold text-white">Edit Course: {editing.title}</h3>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <input value={editing.title} onChange={(e) => setEditing({ ...editing, title: e.target.value })} className="rounded-sm border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-white" />
+            <input value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} className="rounded-sm border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-white" />
+            <input type="number" value={editing.price} onChange={(e) => setEditing({ ...editing, price: e.target.value })} className="rounded-sm border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-white" />
+            <input type="number" value={editing.capacity} onChange={(e) => setEditing({ ...editing, capacity: e.target.value })} className="rounded-sm border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-white" />
+          </div>
+          <div className="flex gap-2">
+            <button type="submit" className="rounded-sm px-3 py-1.5 text-xs font-semibold text-white" style={{ backgroundColor: "#7c3aed" }}>Save Changes</button>
+            <button type="button" onClick={() => setEditing(null)} className="rounded-sm border border-zinc-700 px-3 py-1.5 text-xs">Cancel</button>
+          </div>
+        </form>
+      )}
 
       <div className="rounded-md border border-zinc-800 bg-zinc-900/60 p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -103,6 +139,7 @@ export default function CatalogPage() {
                   <td className="py-2.5">{it.capacity}</td>
                   <td className="py-2.5"><span className="rounded-sm bg-zinc-800 px-2 py-0.5 text-xs">{it.status}</span></td>
                   <td className="py-2.5 text-right space-x-2">
+                    <button type="button" onClick={() => setEditing(it)} className="rounded-sm border border-zinc-700 px-2.5 py-1 text-xs hover:bg-zinc-800">Edit</button>
                     <button type="button" onClick={() => handleUpdateDate(it._id)} className="rounded-sm border border-zinc-700 px-2.5 py-1 text-xs hover:bg-zinc-800">Update Date</button>
                     <button type="button" onClick={() => handleDelete(it._id)} className="rounded-sm border border-red-500/40 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/10">Delete</button>
                   </td>
