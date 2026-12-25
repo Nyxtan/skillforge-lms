@@ -33,7 +33,7 @@ export default function RecordsPage() {
                 <td className="py-2.5">{r.userEmail}</td>
                 <td className="py-2.5 font-medium text-white">{r.targetTitle}</td>
                 <td className="py-2.5 text-xs text-zinc-300">
-                  ${Number(r.totalPrice).toFixed(2)} · Progress ${r.progress || 0}% · Quiz ${r.quizScore || 0}/3
+                  ${Number(r.totalPrice).toFixed(2)} · Progress {r.progress || 0}% · Quiz {r.quizScore || 0}/3
                   
                   
                 </td>
