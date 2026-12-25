@@ -6,18 +6,19 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
-	"github.com/cloudinary/cloudinary-go/v2"
-	"github.com/cloudinary/cloudinary-go/v2/api/uploader"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/vishal567vicky-ctrl/skillforge-lms/config"
-	"github.com/vishal567vicky-ctrl/skillforge-lms/middleware"
-	"github.com/vishal567vicky-ctrl/skillforge-lms/models"
-	"github.com/vishal567vicky-ctrl/skillforge-lms/services"
+	"github.com/mantrastra-567/skillforge-lms/config"
+	"github.com/mantrastra-567/skillforge-lms/middleware"
+	"github.com/mantrastra-567/skillforge-lms/models"
+	"github.com/mantrastra-567/skillforge-lms/services"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/options"
@@ -30,64 +31,125 @@ func RespondJSON(w http.ResponseWriter, status int, payload interface{}) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
-func logAudit(actor, action, resource string) {
+func logAudit(actorEmail, actorRole, action, resource, details string) {
 	_, _ = config.GetCollection("audit_logs").InsertOne(context.Background(), models.AuditLog{
-		ID:        primitive.NewObjectID(),
-		Actor:     actor,
-		Action:    action,
-		Resource:  resource,
-		CreatedAt: time.Now(),
+		ID:         primitive.NewObjectID(),
+		ActorEmail: actorEmail,
+		ActorRole:  actorRole,
+		Action:     action,
+		Resource:   resource,
+		Details:    details,
+		CreatedAt:  time.Now().UTC(),
 	})
+}
+
+func validateStrongPassword(pw string) string {
+	if len(pw) < 8 {
+		return "Password must be at least 8 characters long"
+	}
+	var up, low, num, spec bool
+	for _, r := range pw {
+		switch {
+		case unicode.IsUpper(r):
+			up = true
+		case unicode.IsLower(r):
+			low = true
+		case unicode.IsDigit(r):
+			num = true
+		case unicode.IsPunct(r) || unicode.IsSymbol(r):
+			spec = true
+		}
+	}
+	if !up || !low || !num || !spec {
+		return "Password must include uppercase, lowercase, number, and special character"
+	}
+	return ""
+}
+
+func Health(w http.ResponseWriter, r *http.Request) {
+	dbStatus := "disconnected"
+	if config.MongoDB != nil {
+		if err := config.MongoDB.Client().Ping(r.Context(), nil); err == nil {
+			dbStatus = "connected"
+		}
+	}
+	redisStatus := "unavailable"
+	if config.IsRedisAvailable() {
+		redisStatus = "connected"
+	} else if config.AppConfig.RedisDisabled {
+		redisStatus = "disabled"
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "status": "ok", "database": dbStatus, "redis": redisStatus, "mediaAdapter": services.NewMediaAdapter().Name(), "timestamp": time.Now().UTC().Format(time.RFC3339)})
 }
 
 func Register(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name     string `json:"name"`
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Name      string `json:"name"`
+		Email     string `json:"email"`
+		Password  string `json:"password"`
+		AvatarURL string `json:"avatarUrl"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Email == "" {
-		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid registration payload"})
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.Email) == "" {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Name and email are required"})
+		return
+	}
+	if msg := validateStrongPassword(req.Password); msg != "" {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": msg})
+		return
+	}
+	// Bug A03b: Case-sensitive email lookup.
+	email := strings.TrimSpace(req.Email)
+	existing, _ := config.GetCollection("users").CountDocuments(r.Context(), bson.M{"email": email})
+	if existing > 0 {
+		RespondJSON(w, 409, map[string]interface{}{"success": false, "error": "Email already registered"})
 		return
 	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
-	b := make([]byte, 2)
-	_, _ = rand.Read(b)
+	var b [2]byte
+	_, _ = rand.Read(b[:])
 	user := models.User{
 		ID:        primitive.NewObjectID(),
-		UserCode:  fmt.Sprintf("STU%s", hex.EncodeToString(b)),
-		Name:      req.Name,
-		Email:     req.Email,
+		UserCode:  strings.ToUpper(fmt.Sprintf("STU%s", hex.EncodeToString(b[:]))),
+		Name:      strings.TrimSpace(req.Name),
+		Email:     email,
 		Password:  string(hash),
 		Role:      "student",
-		CreatedAt: time.Now(),
+		AvatarURL: req.AvatarURL,
+		CreatedAt: time.Now().UTC(),
 	}
 	_, err := config.GetCollection("users").InsertOne(r.Context(), user)
 	if err != nil {
-		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to register user"})
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to register account"})
 		return
 	}
 	RespondJSON(w, 201, map[string]interface{}{"success": true, "data": user})
 }
 
 func Login(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("simulate") == "outage" {
+		RespondJSON(w, 503, map[string]interface{}{"success": false, "error": "Authentication service temporarily unavailable. Please retry."})
+		return
+	}
 	var req struct {
 		Email    string `json:"email"`
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid request"})
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid request body"})
 		return
 	}
+	// Bug A03b: Case-sensitive email lookup.
+	email := strings.TrimSpace(req.Email)
 	var user models.User
-	err := config.GetCollection("users").FindOne(r.Context(), bson.M{"email": req.Email}).Decode(&user)
+	err := config.GetCollection("users").FindOne(r.Context(), bson.M{"email": email}).Decode(&user)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)) != nil {
-		RespondJSON(w, 401, map[string]interface{}{"success": false, "error": "Invalid credentials"})
+		RespondJSON(w, 401, map[string]interface{}{"success": false, "error": "Invalid email or password"})
 		return
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
 		"id":    user.ID.Hex(),
 		"email": user.Email,
+		"name":  user.Name,
 		"role":  user.Role,
 		"exp":   time.Now().Add(24 * time.Hour).Unix(),
 	})
@@ -95,113 +157,518 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, 200, map[string]interface{}{"success": true, "token": signed, "user": user})
 }
 
-func ListCourses(w http.ResponseWriter, r *http.Request) {
-	filterVal := r.URL.Query().Get("level")
-	if cached, ok := services.GetCachedCourses(r.Context(), filterVal, 1); ok {
+func GetMe(w http.ResponseWriter, r *http.Request) {
+	uidHex, _ := r.Context().Value(middleware.UserIDKey).(string)
+	uid, err := primitive.ObjectIDFromHex(uidHex)
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid user ID"})
+		return
+	}
+	var user models.User
+	if err := config.GetCollection("users").FindOne(r.Context(), bson.M{"_id": uid}).Decode(&user); err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "User not found"})
+		return
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": user})
+}
+
+func ListItems(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	category := q.Get("category")
+	search := strings.TrimSpace(q.Get("search"))
+	sortBy := q.Get("sort")
+	includeExpired := q.Get("includeExpired") == "true"
+	minGuests, _ := strconv.Atoi(q.Get("minGuests"))
+	experience := strings.TrimSpace(q.Get("experience"))
+	locFilter := strings.TrimSpace(q.Get("location"))
+	availCheckIn := strings.TrimSpace(q.Get("checkIn"))
+	availCheckOut := strings.TrimSpace(q.Get("checkOut"))
+
+	// Controlled delay fixture for reproducible race-condition testing
+	if dStr := q.Get("delayMs"); dStr != "" {
+		if ms, err := strconv.Atoi(dStr); err == nil && ms > 0 && ms <= 5000 {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
+	}
+
+	page, _ := strconv.Atoi(q.Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit < 1 || limit > 100 {
+		limit = 9
+	}
+
+	if cached, ok := services.GetCachedCatalog(r.Context(), category, search, sortBy, page, limit, includeExpired); ok {
 		RespondJSON(w, 200, map[string]interface{}{"success": true, "data": cached})
 		return
 	}
-	cursor, err := config.GetCollection("courses").Find(r.Context(), bson.M{})
-	if err != nil {
-		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Database error"})
-		return
-	}
-	defer cursor.Close(r.Context())
-	var all []models.Course
-	_ = cursor.All(r.Context(), &all)
-	result := make([]models.Course, 0)
-	for _, item := range all {
-		if filterVal == "" || filterVal == "All" || item.Level == filterVal {
-			result = append(result, item)
+
+	// Bug D02: Omits isDeleted and expiry filters in MongoDB query; Bug D01: category omitted from MongoDB query and filtered in Go below.
+	filter := bson.M{}
+	if search != "" {
+		filter["$or"] = []bson.M{
+			{"title": bson.M{"$regex": search, "$options": "i"}},
+			{"description": bson.M{"$regex": search, "$options": "i"}},
 		}
 	}
-	services.SetCachedCourses(r.Context(), filterVal, 1, result)
-	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": result})
+
+	sortDoc := bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: 1}}
+	switch sortBy {
+	case "price_asc":
+		sortDoc = bson.D{{Key: "price", Value: 1}, {Key: "createdAt", Value: -1}}
+	case "price_desc":
+		sortDoc = bson.D{{Key: "price", Value: -1}, {Key: "createdAt", Value: -1}}
+	case "rating":
+		sortDoc = bson.D{{Key: "rating", Value: -1}, {Key: "createdAt", Value: 1}}
+	}
+
+	coll := config.GetCollection("items")
+	cur, err := coll.Find(r.Context(), filter, options.Find().SetSort(sortDoc))
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to fetch items"})
+		return
+	}
+	defer cur.Close(r.Context())
+	var allItems []models.PrimaryItem
+	_ = cur.All(r.Context(), &allItems)
+	filtered := make([]models.PrimaryItem, 0)
+	// Domain availability & attribute filters (preserving D01 & D02 defects)
+	for _, it := range allItems {
+		if category != "" && category != "All" && it.Category != category {
+			continue
+		}
+		if !includeExpired && it.Status == "expired" {
+			continue
+		}
+		if minGuests > 0 && it.Capacity < minGuests {
+			continue
+		}
+		if experience != "" && experience != "All" && !strings.EqualFold(it.ExperienceLevel, experience) {
+			continue
+		}
+		if locFilter != "" && !strings.Contains(strings.ToLower(it.Location), strings.ToLower(locFilter)) {
+			continue
+		}
+		if availCheckIn != "" && availCheckOut != "" {
+			if ci, err1 := time.Parse("2006-01-02", availCheckIn); err1 == nil {
+				if co, err2 := time.Parse("2006-01-02", availCheckOut); err2 == nil && co.After(ci) {
+					overlapCount, _ := config.GetCollection("records").CountDocuments(r.Context(), bson.M{
+						"targetId": it.ID,
+						"status":   bson.M{"$ne": "cancelled"},
+						"checkIn":  bson.M{"$lt": co},
+						"checkOut": bson.M{"$gt": ci},
+					})
+					if overlapCount > 0 {
+						continue
+					}
+				}
+			}
+		}
+		filtered = append(filtered, it)
+	}
+	total := int64(len(filtered))
+	start := (page - 1) * limit
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	end := start + limit
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	items := filtered[start:end]
+	totalPages := int(math.Ceil(float64(total) / float64(limit)))
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	pageRes := &services.CatalogPage{
+		Items:      items,
+		Total:      total,
+		Page:       page,
+		Limit:      limit,
+		TotalPages: totalPages,
+	}
+	services.SetCachedCatalog(r.Context(), category, search, sortBy, page, limit, includeExpired, pageRes)
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": pageRes})
 }
 
-func CreateCourse(w http.ResponseWriter, r *http.Request) {
-	var item models.Course
-	if err := json.NewDecoder(r.Body).Decode(&item); err != nil {
-		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid payload"})
+// Bug B04: Malformed ObjectID returns 500 instead of 400.
+func GetItem(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Internal ID parse failure"})
+		return
+	}
+	var item models.PrimaryItem
+	err = config.GetCollection("items").FindOne(r.Context(), bson.M{"_id": id, "isDeleted": bson.M{"$ne": true}}).Decode(&item)
+	if err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "Item not found"})
+		return
+	}
+	services.RecordTrending(r.Context(), item.ID.Hex(), 1)
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": item})
+}
+
+func GetTrending(w http.ResponseWriter, r *http.Request) {
+	ids := services.GetTrendingIDs(r.Context(), 6)
+	var objIDs []primitive.ObjectID
+	for _, s := range ids {
+		if oid, err := primitive.ObjectIDFromHex(s); err == nil {
+			objIDs = append(objIDs, oid)
+		}
+	}
+	filter := bson.M{"isDeleted": bson.M{"$ne": true}, "status": "active"}
+	if len(objIDs) > 0 {
+		filter["_id"] = bson.M{"$in": objIDs}
+	}
+	cur, _ := config.GetCollection("items").Find(r.Context(), filter, options.Find().SetSort(bson.D{{Key: "rating", Value: -1}}).SetLimit(6))
+	var items []models.PrimaryItem
+	if cur != nil {
+		_ = cur.All(r.Context(), &items)
+		cur.Close(r.Context())
+	}
+	if items == nil {
+		items = []models.PrimaryItem{}
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": items})
+}
+
+func CreateItem(w http.ResponseWriter, r *http.Request) {
+	var item models.PrimaryItem
+	if err := json.NewDecoder(r.Body).Decode(&item); err != nil || strings.TrimSpace(item.Title) == "" {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Title and valid payload are required"})
+		return
+	}
+	if item.Price < 0 || item.Capacity < 0 {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Price and capacity must be non-negative"})
 		return
 	}
 	item.ID = primitive.NewObjectID()
-	item.Status = "active"
-	item.CreatedAt = time.Now()
-	item.UpdatedAt = time.Now()
-	_, err := config.GetCollection("courses").InsertOne(r.Context(), item)
+	if item.Slug == "" {
+		item.Slug = strings.ToLower(strings.ReplaceAll(item.Title, " ", "-")) + "-" + item.ID.Hex()[18:]
+	}
+	if item.Status == "" {
+		item.Status = "active"
+	}
+	item.CreatedAt = time.Now().UTC()
+	item.UpdatedAt = time.Now().UTC()
+	_, err := config.GetCollection("items").InsertOne(r.Context(), item)
 	if err != nil {
-		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to create"})
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to create item"})
 		return
 	}
-	logAudit("admin", "create", "course")
+	services.InvalidateCatalogCache(r.Context())
+	actor, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	logAudit(actor, role, "create", "course", item.Title)
 	RespondJSON(w, 201, map[string]interface{}{"success": true, "data": item})
 }
 
-// Bug #22: Admin date edit persists raw string instead of parsing into time.Time.
-func UpdateCourse(w http.ResponseWriter, r *http.Request) {
+func UpdateItem(w http.ResponseWriter, r *http.Request) {
 	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
 	if err != nil {
 		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid ID"})
 		return
 	}
 	var update map[string]interface{}
-	_ = json.NewDecoder(r.Body).Decode(&update)
+	if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid body"})
+		return
+	}
 	delete(update, "_id")
-	update["updatedAt"] = time.Now()
-	_, _ = config.GetCollection("courses").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": update})
-	logAudit("admin", "update", "course")
+	// Bug D03: Stores expiresAt as a raw string instead of parsing into time.Time.
+	update["updatedAt"] = time.Now().UTC()
+	_, err = config.GetCollection("items").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": update})
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to update item"})
+		return
+	}
+	// Bug R03b: Missing services.InvalidateCatalogCache(r.Context()) after item update.
+	actor, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	logAudit(actor, role, "update", "course", id.Hex())
 	RespondJSON(w, 200, map[string]interface{}{"success": true})
 }
 
-func DeleteCourse(w http.ResponseWriter, r *http.Request) {
+func DeleteItem(w http.ResponseWriter, r *http.Request) {
 	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
 	if err != nil {
 		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid ID"})
 		return
 	}
-	_, _ = config.GetCollection("courses").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"isDeleted": true}})
-	logAudit("admin", "delete", "course")
+	_, _ = config.GetCollection("items").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"isDeleted": true, "updatedAt": time.Now().UTC()}})
+	services.InvalidateCatalogCache(r.Context())
+	actor, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	logAudit(actor, role, "delete", "course", id.Hex())
 	RespondJSON(w, 200, map[string]interface{}{"success": true})
 }
 
-func CreateEnrollment(w http.ResponseWriter, r *http.Request) {
-	var rec models.Enrollment
-	if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
-		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid request"})
+func CreateRecord(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TargetID        string   `json:"targetId"`
+		VariantLabel    string   `json:"variantLabel"`
+		Quantity        int      `json:"quantity"`
+		Guests          int      `json:"guests"`
+		TotalPrice      *float64 `json:"totalPrice"`
+		CheckIn         string   `json:"checkIn"`
+		CheckOut        string   `json:"checkOut"`
+		SlotTime        string   `json:"slotTime"`
+		AppointmentDate string   `json:"appointmentDate"`
+		ShippingAddress string   `json:"shippingAddress"`
+		ResumeURL       string   `json:"resumeUrl"`
+		Notes           string   `json:"notes"`
+		AttachmentURL   string   `json:"attachmentUrl"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid payload"})
 		return
 	}
-	userIDHex, _ := r.Context().Value(middleware.UserIDKey).(string)
-	uid, _ := primitive.ObjectIDFromHex(userIDHex)
-	rec.ID = primitive.NewObjectID()
-	rec.UserID = uid
-	rec.Status = "pending"
-	rec.CreatedAt = time.Now()
-	_, err := config.GetCollection("enrollments").InsertOne(r.Context(), rec)
+	// Bug B02: Accepts quantity <= 0 without validation.
+	targetID, err := primitive.ObjectIDFromHex(req.TargetID)
 	if err != nil {
-		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to save"})
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid target ID"})
 		return
 	}
-	_ = services.RecordTrendingScore(r.Context(), rec.TargetID.Hex(), float64(rec.Quantity))
+	var item models.PrimaryItem
+	if err := config.GetCollection("items").FindOne(r.Context(), bson.M{"_id": targetID, "isDeleted": bson.M{"$ne": true}}).Decode(&item); err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "Target item not found"})
+		return
+	}
+	// Bug B02b: Expired-offering check omitted.
+	if item.Capacity < req.Quantity {
+		RespondJSON(w, 409, map[string]interface{}{"success": false, "error": "Insufficient stock or capacity available"})
+		return
+	}
+
+	unitPrice := item.Price
+	for _, v := range item.Variants {
+		if v.Label == req.VariantLabel || v.ID == req.VariantLabel {
+			unitPrice = v.Price
+			break
+		}
+	}
+
+	var ciPtr, coPtr *time.Time
+	multiplier := req.Quantity
+	if req.CheckIn != "" && req.CheckOut != "" {
+		ci, err1 := time.Parse("2006-01-02", req.CheckIn)
+		co, err2 := time.Parse("2006-01-02", req.CheckOut)
+		if err1 != nil || err2 != nil || !co.After(ci) {
+			RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Check-out date must be after check-in date"})
+			return
+		}
+		overlapCount, _ := config.GetCollection("records").CountDocuments(r.Context(), bson.M{
+			"targetId": targetID,
+			"status":   bson.M{"$ne": "cancelled"},
+			"checkIn":  bson.M{"$lt": co},
+			"checkOut": bson.M{"$gt": ci},
+		})
+		if overlapCount > 0 {
+			RespondJSON(w, 409, map[string]interface{}{"success": false, "error": "Selected dates overlap an existing reservation"})
+			return
+		}
+		ciPtr, coPtr = &ci, &co
+		nights := int(co.Sub(ci).Hours() / 24)
+		if nights > 0 {
+			multiplier = nights * req.Quantity
+		}
+	}
+
+	userIDHex, _ := r.Context().Value(middleware.UserIDKey).(string)
+	userEmail, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	userName, _ := r.Context().Value(middleware.UserNameKey).(string)
+	uid, _ := primitive.ObjectIDFromHex(userIDHex)
+
+	var rb [2]byte
+	_, _ = rand.Read(rb[:])
+	rec := models.SecondaryRecord{
+		ID:            primitive.NewObjectID(),
+		ReferenceCode: strings.ToUpper(fmt.Sprintf("ENR-%s", hex.EncodeToString(rb[:]))),
+		UserID:        uid,
+		UserEmail:     userEmail,
+		UserName:      userName,
+		TargetID:      item.ID,
+		TargetTitle:   item.Title,
+		VariantLabel:  req.VariantLabel,
+		Quantity:      req.Quantity,
+		UnitPrice:     unitPrice,
+		// Bug B01: Trusts client-supplied totalPrice when provided.
+		TotalPrice:      func() float64 { if req.TotalPrice != nil { return *req.TotalPrice }; return unitPrice*float64(multiplier) + item.CleaningFee }(),
+		Guests:          req.Guests,
+		CheckIn:         ciPtr,
+		CheckOut:        coPtr,
+		SlotTime:        req.SlotTime,
+		AppointmentDate: req.AppointmentDate,
+		ShippingAddress: req.ShippingAddress,
+		ResumeURL:       req.ResumeURL,
+		Notes:           req.Notes,
+		AttachmentURL: req.AttachmentURL,
+		Status:        "confirmed",
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+	}
+	_, err = config.GetCollection("records").InsertOne(r.Context(), rec)
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to save record"})
+		return
+	}
+	_, _ = config.GetCollection("items").UpdateOne(r.Context(), bson.M{"_id": item.ID}, bson.M{"$inc": bson.M{"capacity": -req.Quantity}})
+	services.InvalidateCatalogCache(r.Context())
+	services.RecordTrending(r.Context(), item.ID.Hex(), float64(req.Quantity))
 	RespondJSON(w, 201, map[string]interface{}{"success": true, "data": rec})
 }
 
-func ListEnrollments(w http.ResponseWriter, r *http.Request) {
-	cursor, err := config.GetCollection("enrollments").Find(r.Context(), bson.M{})
+func ListMyRecords(w http.ResponseWriter, r *http.Request) {
+	userIDHex, _ := r.Context().Value(middleware.UserIDKey).(string)
+	uid, _ := primitive.ObjectIDFromHex(userIDHex)
+	cur, err := config.GetCollection("records").Find(r.Context(), bson.M{"userId": uid}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}))
 	if err != nil {
-		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to load records"})
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to fetch records"})
 		return
 	}
-	defer cursor.Close(r.Context())
-	var rows []models.Enrollment
-	_ = cursor.All(r.Context(), &rows)
+	defer cur.Close(r.Context())
+	var rows []models.SecondaryRecord
+	_ = cur.All(r.Context(), &rows)
 	if rows == nil {
-		rows = []models.Enrollment{}
+		rows = []models.SecondaryRecord{}
 	}
 	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": rows})
 }
 
-func UpdateEnrollmentStatus(w http.ResponseWriter, r *http.Request) {
+func GetRecordByID(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid record ID"})
+		return
+	}
+	var rec models.SecondaryRecord
+	if err := config.GetCollection("records").FindOne(r.Context(), bson.M{"_id": id}).Decode(&rec); err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "Record not found"})
+		return
+	}
+	userIDHex, _ := r.Context().Value(middleware.UserIDKey).(string)
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	if rec.UserID.Hex() != userIDHex && role != "admin" && role != "super_admin" {
+		RespondJSON(w, 403, map[string]interface{}{"success": false, "error": "Access denied"})
+		return
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": rec})
+}
+
+func CancelRecord(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid ID"})
+		return
+	}
+	var rec models.SecondaryRecord
+	if err := config.GetCollection("records").FindOne(r.Context(), bson.M{"_id": id}).Decode(&rec); err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "Record not found"})
+		return
+	}
+	userIDHex, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if rec.UserID.Hex() != userIDHex {
+		RespondJSON(w, 403, map[string]interface{}{"success": false, "error": "Not your record"})
+		return
+	}
+	if rec.Status == "completed" || rec.Status == "cancelled" {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Cannot cancel a " + rec.Status + " record"})
+		return
+	}
+	_, _ = config.GetCollection("records").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"status": "cancelled", "updatedAt": time.Now().UTC()}})
+	_, _ = config.GetCollection("items").UpdateOne(r.Context(), bson.M{"_id": rec.TargetID}, bson.M{"$inc": bson.M{"capacity": rec.Quantity}})
+	services.InvalidateCatalogCache(r.Context())
+	RespondJSON(w, 200, map[string]interface{}{"success": true})
+}
+
+func CompleteLesson(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid enrollment ID"})
+		return
+	}
+	var req struct {
+		LessonID string `json:"lessonId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	var rec models.SecondaryRecord
+	if err := config.GetCollection("records").FindOne(r.Context(), bson.M{"_id": id}).Decode(&rec); err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "Enrollment not found"})
+		return
+	}
+	userIDHex, _ := r.Context().Value(middleware.UserIDKey).(string)
+	if rec.UserID.Hex() != userIDHex {
+		RespondJSON(w, 403, map[string]interface{}{"success": false, "error": "Forbidden"})
+		return
+	}
+	for _, existing := range rec.CompletedLessons {
+		if existing == req.LessonID {
+			RespondJSON(w, 200, map[string]interface{}{"success": true, "data": rec})
+			return
+		}
+	}
+	rec.CompletedLessons = append(rec.CompletedLessons, req.LessonID)
+	progress := int(math.Min(100, math.Round(float64(len(rec.CompletedLessons))/3.0*100)))
+	_, _ = config.GetCollection("records").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"completedLessons": rec.CompletedLessons, "progress": progress, "updatedAt": time.Now().UTC()}})
+	rec.Progress = progress
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": rec})
+}
+
+func SubmitLessonQuiz(w http.ResponseWriter, r *http.Request) {
+	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
+	if err != nil {
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid enrollment ID"})
+		return
+	}
+	var req struct {
+		Answers []int `json:"answers"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	var rec models.SecondaryRecord
+	if err := config.GetCollection("records").FindOne(r.Context(), bson.M{"_id": id}).Decode(&rec); err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "Enrollment not found"})
+		return
+	}
+	var item models.PrimaryItem
+	_ = config.GetCollection("items").FindOne(r.Context(), bson.M{"_id": rec.TargetID}).Decode(&item)
+	score := 0
+	for i, q := range item.Quiz {
+		if i < len(req.Answers) && req.Answers[i] == q.CorrectOption {
+			score++
+		}
+	}
+	_, _ = config.GetCollection("records").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"quizScore": score, "quizSubmitted": true, "updatedAt": time.Now().UTC()}})
+	rec.QuizScore = score
+	rec.QuizSubmitted = true
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": rec})
+}
+
+func AdminStats(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	itemsCount, _ := config.GetCollection("items").CountDocuments(ctx, bson.M{"isDeleted": bson.M{"$ne": true}})
+	recordsCount, _ := config.GetCollection("records").CountDocuments(ctx, bson.M{})
+	usersCount, _ := config.GetCollection("users").CountDocuments(ctx, bson.M{})
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": map[string]int64{"items": itemsCount, "records": recordsCount, "users": usersCount}})
+}
+
+func AdminListRecords(w http.ResponseWriter, r *http.Request) {
+	cur, err := config.GetCollection("records").Find(r.Context(), bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}))
+	if err != nil {
+		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to fetch records"})
+		return
+	}
+	defer cur.Close(r.Context())
+	var rows []models.SecondaryRecord
+	_ = cur.All(r.Context(), &rows)
+	if rows == nil {
+		rows = []models.SecondaryRecord{}
+	}
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": rows})
+}
+
+func UpdateRecordStatus(w http.ResponseWriter, r *http.Request) {
 	id, err := primitive.ObjectIDFromHex(chi.URLParam(r, "id"))
 	if err != nil {
 		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid ID"})
@@ -211,21 +678,28 @@ func UpdateEnrollmentStatus(w http.ResponseWriter, r *http.Request) {
 		Status string `json:"status"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	// Bug #25: No state transition guard (cancelled/rejected/completed can be overwritten).
-	_, _ = config.GetCollection("enrollments").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"status": body.Status}})
-	logAudit("admin", "status_update", "enrollment")
+	var rec models.SecondaryRecord
+	if err := config.GetCollection("records").FindOne(r.Context(), bson.M{"_id": id}).Decode(&rec); err != nil {
+		RespondJSON(w, 404, map[string]interface{}{"success": false, "error": "Record not found"})
+		return
+	}
+	// Bug B03: Allows transitioning from cancelled/completed.
+	_, _ = config.GetCollection("records").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"status": body.Status, "updatedAt": time.Now().UTC()}})
+	actor, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	logAudit(actor, role, "status_"+body.Status, "enrollment", rec.ReferenceCode)
 	RespondJSON(w, 200, map[string]interface{}{"success": true})
 }
 
 func ListAdminUsers(w http.ResponseWriter, r *http.Request) {
-	cursor, err := config.GetCollection("users").Find(r.Context(), bson.M{})
+	cur, err := config.GetCollection("users").Find(r.Context(), bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}))
 	if err != nil {
 		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to load users"})
 		return
 	}
-	defer cursor.Close(r.Context())
+	defer cur.Close(r.Context())
 	var users []models.User
-	_ = cursor.All(r.Context(), &users)
+	_ = cur.All(r.Context(), &users)
 	if users == nil {
 		users = []models.User{}
 	}
@@ -238,13 +712,15 @@ func ResetUserPassword(w http.ResponseWriter, r *http.Request) {
 		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "Invalid user ID"})
 		return
 	}
-	b := make([]byte, 4)
-	_, _ = rand.Read(b)
-	rawPassword := hex.EncodeToString(b)
-	hash, _ := bcrypt.GenerateFromPassword([]byte(rawPassword), 10)
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	rawPw := "Temp@" + hex.EncodeToString(b[:])
+	hash, _ := bcrypt.GenerateFromPassword([]byte(rawPw), 10)
 	_, _ = config.GetCollection("users").UpdateOne(r.Context(), bson.M{"_id": id}, bson.M{"$set": bson.M{"password": string(hash)}})
-	logAudit("admin", "reset_password", "user")
-	RespondJSON(w, 200, map[string]interface{}{"success": true, "newPassword": rawPassword})
+	actor, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
+	logAudit(actor, role, "reset_password", "user", id.Hex())
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "newPassword": rawPw})
 }
 
 func CreateAdminUser(w http.ResponseWriter, r *http.Request) {
@@ -255,18 +731,24 @@ func CreateAdminUser(w http.ResponseWriter, r *http.Request) {
 		Role     string `json:"role"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	if req.Role != "admin" && req.Role != "super_admin" {
+		req.Role = "admin"
+	}
 	hash, _ := bcrypt.GenerateFromPassword([]byte(req.Password), 10)
+	var b [2]byte
+	_, _ = rand.Read(b[:])
 	user := models.User{
 		ID:        primitive.NewObjectID(),
-		UserCode:  "ADM001",
+		UserCode:  strings.ToUpper("ADM" + hex.EncodeToString(b[:])),
 		Name:      req.Name,
-		Email:     req.Email,
+		Email:     strings.ToLower(strings.TrimSpace(req.Email)),
 		Password:  string(hash),
 		Role:      req.Role,
-		CreatedAt: time.Now(),
+		CreatedAt: time.Now().UTC(),
 	}
 	_, _ = config.GetCollection("users").InsertOne(r.Context(), user)
-	logAudit("super_admin", "create_admin", "user")
+	actor, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	logAudit(actor, "super_admin", "create_admin", "user", user.Email)
 	RespondJSON(w, 201, map[string]interface{}{"success": true, "data": user})
 }
 
@@ -277,60 +759,65 @@ func DeleteAdminUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = config.GetCollection("users").DeleteOne(r.Context(), bson.M{"_id": id})
-	logAudit("super_admin", "delete_admin", "user")
+	actor, _ := r.Context().Value(middleware.UserEmailKey).(string)
+	logAudit(actor, "super_admin", "delete_user", "user", id.Hex())
 	RespondJSON(w, 200, map[string]interface{}{"success": true})
 }
 
-// Bug #27: Audit log pagination skips (page-1)*(limit-1), repeating boundary rows across pages.
 func GetAuditLogs(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
 		page = 1
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit < 2 {
+	if limit < 1 || limit > 50 {
 		limit = 10
 	}
 	coll := config.GetCollection("audit_logs")
 	total, _ := coll.CountDocuments(r.Context(), bson.M{})
+	// Bug D04: Off-by-one pagination skip repeats boundary row.
 	skip := int64((page - 1) * (limit - 1))
-	cursor, err := coll.Find(r.Context(), bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}).SetSkip(skip).SetLimit(int64(limit)))
+	cur, err := coll.Find(r.Context(), bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: 1}}).SetSkip(skip).SetLimit(int64(limit)))
 	if err != nil {
 		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Failed to fetch audit logs"})
 		return
 	}
-	defer cursor.Close(r.Context())
+	defer cur.Close(r.Context())
 	var logs []models.AuditLog
-	_ = cursor.All(r.Context(), &logs)
+	_ = cur.All(r.Context(), &logs)
 	if logs == nil {
 		logs = []models.AuditLog{}
 	}
-	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": logs, "total": total, "page": page, "limit": limit})
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "data": logs, "total": total, "page": page, "limit": limit, "totalPages": int(math.Ceil(float64(total) / float64(limit)))})
 }
 
 func UploadImage(w http.ResponseWriter, r *http.Request) {
-	_ = r.ParseMultipartForm(10 << 20)
-	file, _, err := r.FormFile("image")
+	_ = r.ParseMultipartForm(12 << 20)
+	file, header, err := r.FormFile("image")
 	if err != nil {
-		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "No file uploaded"})
+		RespondJSON(w, 400, map[string]interface{}{"success": false, "error": "No image file uploaded (expected field 'image')"})
 		return
 	}
 	defer file.Close()
-	cld, err := cloudinary.NewFromParams(
-		config.AppConfig.CloudinaryName,
-		config.AppConfig.CloudinaryKey,
-		config.AppConfig.CloudinarySecret,
-	)
-	if err != nil {
-		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": err.Error()})
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+
+	adapter := services.NewMediaAdapter()
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := cld.Upload.Upload(ctx, file, uploader.UploadParams{Folder: "skillforge-lms"})
+	res, err := adapter.Upload(ctx, file, header, services.UploadOptions{
+		Folder: "skillforge-lms",
+		Width:  800,
+		Height: 450,
+	})
 	if err != nil {
-		RespondJSON(w, 500, map[string]interface{}{"success": false, "error": err.Error()})
+		switch err.(type) {
+		case *services.ValidationError:
+			RespondJSON(w, 400, map[string]interface{}{"success": false, "error": err.Error()})
+		case *services.ConfigError:
+			RespondJSON(w, 503, map[string]interface{}{"success": false, "error": err.Error()})
+		default:
+			RespondJSON(w, 500, map[string]interface{}{"success": false, "error": "Media upload failed"})
+		}
 		return
 	}
-	RespondJSON(w, 200, map[string]interface{}{"success": true, "url": res.SecureURL})
+	RespondJSON(w, 200, map[string]interface{}{"success": true, "url": res.URL, "provider": res.Provider})
 }
