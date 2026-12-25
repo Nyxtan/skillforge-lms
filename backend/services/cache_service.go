@@ -6,45 +6,77 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/redis/go-redis/v9"
-	"github.com/vishal567vicky-ctrl/skillforge-lms/config"
-	"github.com/vishal567vicky-ctrl/skillforge-lms/models"
+	"github.com/mantrastra-567/skillforge-lms/config"
+	"github.com/mantrastra-567/skillforge-lms/models"
 )
 
-// Bug #15/#16: Cache key ignores filter/page parameters, and missing IsRedisAvailable() guard panics when Redis is off.
-func GetCachedCourses(ctx context.Context, filter string, page int) ([]models.Course, bool) {
-	cacheKey := fmt.Sprintf("courses:list")
-	data, err := config.RedisClient.Get(ctx, cacheKey).Bytes()
+type CatalogPage struct {
+	Items      []models.PrimaryItem `json:"items"`
+	Total      int64                `json:"total"`
+	Page       int                  `json:"page"`
+	Limit      int                  `json:"limit"`
+	TotalPages int                  `json:"totalPages"`
+}
+
+// Bug R01: Ignores limit and includeExpired in cache key.
+func buildCatalogKey(category, search, sort string, page, limit int, includeExpired bool) string {
+	return fmt.Sprintf("skillforge-lms:catalog:cat=%s:q=%s:sort=%s:p=%d", category, search, sort, page)
+}
+
+// Bug R02: Missing config.IsRedisAvailable() guard panics when Redis is disabled/unreachable.
+func GetCachedCatalog(ctx context.Context, category, search, sort string, page, limit int, includeExpired bool) (*CatalogPage, bool) {
+	key := buildCatalogKey(category, search, sort, page, limit, includeExpired)
+	raw, err := config.RedisClient.Get(ctx, key).Bytes()
 	if err != nil {
 		return nil, false
 	}
-	var items []models.Course
-	if err := json.Unmarshal(data, &items); err != nil {
+	var out CatalogPage
+	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, false
 	}
-	return items, true
+	return &out, true
 }
 
-func SetCachedCourses(ctx context.Context, filter string, page int, items []models.Course) {
+func SetCachedCatalog(ctx context.Context, category, search, sort string, page, limit int, includeExpired bool, data *CatalogPage) {
+	if !config.IsRedisAvailable() || data == nil {
+		return
+	}
+	key := buildCatalogKey(category, search, sort, page, limit, includeExpired)
+	if b, err := json.Marshal(data); err == nil {
+		_ = config.RedisClient.Set(ctx, key, b, 45*time.Second).Err()
+	}
+}
+
+func InvalidateCatalogCache(ctx context.Context) {
 	if !config.IsRedisAvailable() {
 		return
 	}
-	cacheKey := fmt.Sprintf("courses:list")
-	if data, err := json.Marshal(items); err == nil {
-		_ = config.RedisClient.Set(ctx, cacheKey, data, 30*time.Second).Err()
+	iter := config.RedisClient.Scan(ctx, 0, "skillforge-lms:catalog:*", 100).Iterator()
+	for iter.Next(ctx) {
+		_ = config.RedisClient.Del(ctx, iter.Val()).Err()
 	}
 }
 
-// Bug #17: ZRemRangeByRank(100, -1) trims top-ranked items instead of bottom items (0, -101).
-func RecordTrendingScore(ctx context.Context, itemID string, score float64) error {
+func RecordTrending(ctx context.Context, id string, delta float64) {
+	if !config.IsRedisAvailable() {
+		return
+	}
+	key := "skillforge-lms:trending"
+	pipe := config.RedisClient.Pipeline()
+	pipe.ZIncrBy(ctx, key, delta, id)
+	// Bug R03: Trims top-ranked items (100..-1) instead of bottom items (0..-101).
+	pipe.ZRemRangeByRank(ctx, key, 100, -1)
+	pipe.Expire(ctx, key, 2*time.Hour)
+	_, _ = pipe.Exec(ctx)
+}
+
+func GetTrendingIDs(ctx context.Context, limit int64) []string {
 	if !config.IsRedisAvailable() {
 		return nil
 	}
-	key := "courses:trending"
-	pipe := config.RedisClient.Pipeline()
-	pipe.ZAdd(ctx, key, redis.Z{Score: score, Member: itemID})
-	pipe.ZRemRangeByRank(ctx, key, 100, -1)
-	pipe.Expire(ctx, key, 2*time.Hour)
-	_, err := pipe.Exec(ctx)
-	return err
+	ids, err := config.RedisClient.ZRevRange(ctx, "skillforge-lms:trending", 0, limit-1).Result()
+	if err != nil {
+		return nil
+	}
+	return ids
 }
