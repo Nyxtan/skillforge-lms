@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 type Config struct {
 	Port             string
+	PublicBaseURL    string
 	MongoURI         string
 	MongoDBName      string
 	JWTSecret        string
@@ -24,6 +26,7 @@ type Config struct {
 	RedisPassword    string
 	RedisDisabled    bool
 	CORSOrigins      []string
+	MediaProvider    string
 	CloudinaryName   string
 	CloudinaryKey    string
 	CloudinarySecret string
@@ -36,18 +39,20 @@ var redisAvailable bool
 
 func Load() *Config {
 	_ = godotenv.Load()
-	port := getEnv("PORT", "5050")
+	port := getEnv("PORT", "5105")
 	redisPort, _ := strconv.Atoi(getEnv("REDIS_PORT", "6379"))
 	AppConfig = &Config{
 		Port:             port,
-		MongoURI:         getEnv("MONGO_URI", "mongodb://localhost:27017"),
+		PublicBaseURL:    getEnv("PUBLIC_BASE_URL", "http://localhost:"+port),
+		MongoURI:         getEnv("MONGO_URI", "mongodb://127.0.0.1:27017"),
 		MongoDBName:      getEnv("MONGO_DB", "skillforge_lms"),
-		JWTSecret:        getEnv("JWT_SECRET", "local_dev_secret"),
-		RedisHost:        getEnv("REDIS_HOST", "localhost"),
+		JWTSecret:        getEnv("JWT_SECRET", "local_dev_jwt_secret_change_me"),
+		RedisHost:        getEnv("REDIS_HOST", "127.0.0.1"),
 		RedisPort:        redisPort,
 		RedisPassword:    os.Getenv("REDIS_PASSWORD"),
 		RedisDisabled:    getEnv("REDIS_DISABLED", "false") == "true",
-		CORSOrigins:      strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000,http://localhost:3001,http://localhost:5173"), ","),
+		CORSOrigins:      strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3105,http://localhost:4105"), ","),
+		MediaProvider:    strings.ToLower(getEnv("MEDIA_PROVIDER", "local")),
 		CloudinaryName:   os.Getenv("CLOUDINARY_CLOUD_NAME"),
 		CloudinaryKey:    os.Getenv("CLOUDINARY_API_KEY"),
 		CloudinarySecret: os.Getenv("CLOUDINARY_API_SECRET"),
@@ -56,38 +61,43 @@ func Load() *Config {
 }
 
 func ConnectDB() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if AppConfig.MongoURI == "" {
+		return fmt.Errorf("MONGO_URI is empty. Copy backend/.env.example to backend/.env and start MongoDB with 'docker compose up -d'")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(AppConfig.MongoURI))
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(AppConfig.MongoURI).SetServerSelectionTimeout(5*time.Second))
 	if err != nil {
-		return err
+		return fmt.Errorf("MongoDB connect failed (%v). Start MongoDB via 'docker compose up -d' or check MONGO_URI", err)
 	}
 	if err := client.Ping(ctx, nil); err != nil {
-		return err
+		return fmt.Errorf("MongoDB unreachable at %s (%v). Run 'docker compose up -d' or check MONGO_URI in backend/.env", AppConfig.MongoURI, err)
 	}
 	MongoDB = client.Database(AppConfig.MongoDBName)
-	log.Println("[DB] MongoDB connected")
+	log.Printf("[DB] Connected to MongoDB (%s)", AppConfig.MongoDBName)
 	return nil
 }
 
 func ConnectRedis() error {
 	if AppConfig.RedisDisabled {
-		log.Println("[Redis] Disabled via env")
+		log.Println("[Redis] Disabled via REDIS_DISABLED=true (single-server mode)")
 		return nil
 	}
 	RedisClient = redis.NewClient(&redis.Options{
-		Addr:     AppConfig.RedisHost + ":" + strconv.Itoa(AppConfig.RedisPort),
-		Password: AppConfig.RedisPassword,
+		Addr:        fmt.Sprintf("%s:%d", AppConfig.RedisHost, AppConfig.RedisPort),
+		Password:    AppConfig.RedisPassword,
+		DialTimeout: 3 * time.Second,
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := RedisClient.Ping(ctx).Err(); err != nil {
-		log.Printf("[Redis] Unavailable: %v", err)
+		log.Printf("[Redis] Unavailable at %s:%d (%v) — continuing in single-server mode", AppConfig.RedisHost, AppConfig.RedisPort, err)
 		RedisClient = nil
+		redisAvailable = false
 		return nil
 	}
 	redisAvailable = true
-	log.Println("[Redis] Connected")
+	log.Printf("[Redis] Connected (%s:%d)", AppConfig.RedisHost, AppConfig.RedisPort)
 	return nil
 }
 
