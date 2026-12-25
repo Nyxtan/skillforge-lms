@@ -495,7 +495,7 @@ func CreateRecord(w http.ResponseWriter, r *http.Request) {
 		Quantity:      req.Quantity,
 		UnitPrice:     unitPrice,
 		// Bug B01: Trusts client-supplied totalPrice when provided.
-		TotalPrice:      func() float64 { if req.TotalPrice != nil { return *req.TotalPrice }; return unitPrice*float64(multiplier) + item.CleaningFee }(),
+		TotalPrice:      unitPrice*float64(multiplier) + item.CleaningFee,
 		Guests:          req.Guests,
 		CheckIn:         ciPtr,
 		CheckOut:        coPtr,
