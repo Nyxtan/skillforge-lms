@@ -216,10 +216,10 @@ export default function DetailPage({ user, cart, setCart }) {
 
             <div className="flex flex-wrap gap-3 pt-2">
               
-              {/* Bug F04: Submit button is not disabled while submitting, allowing duplicate submissions on double-click. */}
               <button
                 type="submit"
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-sm px-4 py-2.5 text-sm font-semibold text-white"
+                disabled={submitting}
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-sm px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
                 style={{ backgroundColor: "#7c3aed" }}
               >
                 {submitting ? "Processing..." : "Enroll in Course"}
